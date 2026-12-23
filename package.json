@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node server.js",
     "worker": "node worker.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "test": "node --test"
   },
   "dependencies": {
     "@opentelemetry/api": "^1.9.1",
