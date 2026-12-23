@@ -6,7 +6,7 @@ import { INPUT_IMAGE_KEYS, generateWithRetry } from "./lib/bfl.js";
 import * as anifusion from "./lib/anifusion.js";
 import { MODELS } from "./lib/models.js";
 import { connectQueue, jobConsumer, publishEvent } from "./lib/queue.js";
-import { OUTPUT_DIR, withImageUrls, writeJobResult } from "./lib/store.js";
+import { OUTPUT_DIR, readSettledJobs, withImageUrls, writeJobResult } from "./lib/store.js";
 import { startTracing, withSpan, extractContext } from "./lib/tracing.js";
 
 startTracing("flux-app-worker");
@@ -80,11 +80,31 @@ async function processJob(job) {
   }, buffer, contentType)];
 }
 
+function publishSettled(runId, record) {
+  publishEvent(queue, { type: record.status === "done" ? "job.done" : "job.failed", runId, jobIndex: record.index, job: record });
+}
+
+// Ack on the channel the message arrived on. If a reconnect replaced it the
+// broker has already requeued this job, so the throw is expected — not fatal.
+function ackJob(channel, msg, label) {
+  try { channel.ack(msg); }
+  catch { console.warn(`  ack for ${label} dropped (channel replaced); job will be redelivered`); }
+}
+
 async function handleJob(job, msg, channel) {
   const { runId } = job;
   // Usually one image per job; a character sheet job covers job.count slots.
   const indices = job.count ? Array.from({ length: job.count }, (_, i) => i) : [job.jobIndex];
   const label = `${runId}/${indices.join(",")}`;
+  // The broker redelivers a job whose ack was lost. Its result is already saved,
+  // so report it again instead of paying for a second generation.
+  const settled = await readSettledJobs(runId, indices);
+  if (settled) {
+    console.log(`↷ job ${label} already has a result; not running it again`);
+    for (const record of settled) publishSettled(runId, record);
+    ackJob(channel, msg, label);
+    return;
+  }
   for (const jobIndex of indices) publishEvent(queue, { type: "job.started", runId, jobIndex });
   console.log(`▶ job ${label} started`);
   try {
@@ -99,9 +119,7 @@ async function handleJob(job, msg, channel) {
       span.setAttribute("output.value", recs.filter((r) => r.image).map((r) => PUBLIC_URL + r.image).join("\n"));
       return recs;
     }, { kind: SpanKind.CONSUMER, parent: extractContext(msg.properties.headers) });
-    for (const record of records) {
-      publishEvent(queue, { type: record.status === "done" ? "job.done" : "job.failed", runId, jobIndex: record.index, job: record });
-    }
+    for (const record of records) publishSettled(runId, record);
     console.log(`✔ job ${label} done${records[0]?.seed != null ? ` (seed ${records[0].seed})` : ""}`);
   } catch (e) {
     // The clients already retried transient failures, so any error here
@@ -116,16 +134,13 @@ async function handleJob(job, msg, channel) {
           error,
           finishedAt: new Date().toISOString(),
         });
-        publishEvent(queue, { type: "job.failed", runId, jobIndex, job: record });
+        publishSettled(runId, record);
       } catch (writeErr) {
         console.error(`  could not persist failure record: ${writeErr.message}`);
       }
     }
   }
-  // Ack on the channel the message arrived on. If a reconnect replaced it the
-  // broker has already requeued this job, so the throw is expected — not fatal.
-  try { channel.ack(msg); }
-  catch { console.warn(`  ack for ${label} dropped (channel replaced); job will be redelivered`); }
+  ackJob(channel, msg, label);
 }
 
 // Re-subscribed on every reconnect; consumers do not survive a closed channel.
