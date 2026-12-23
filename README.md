@@ -195,3 +195,10 @@ Docs: <https://docs.bfl.ai> · Integration guide: <https://docs.bfl.ml/api_integ
 
 > Note: `negative_prompt` is forwarded when present, but not every FLUX.2 model honors
 > it — models that ignore unknown fields will simply skip it.
+
+## Deploying
+
+A PR to `main` runs the tests and builds the image without publishing it. Merging it publishes both images as
+`sha-<commit>` and opens a deploy PR in the private `iac` repo. Merging that one rolls it out.
+
+On shutdown the worker stops taking jobs and finishes the ones it is running, so a deploy doesn't pay for an image twice.
