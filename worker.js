@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { INPUT_IMAGE_KEYS, generateWithRetry } from "./lib/bfl.js";
 import * as anifusion from "./lib/anifusion.js";
 import { MODELS } from "./lib/models.js";
-import { connectQueue, consumeJobs, publishEvent } from "./lib/queue.js";
+import { connectQueue, jobConsumer, publishEvent } from "./lib/queue.js";
 import { OUTPUT_DIR, withImageUrls, writeJobResult } from "./lib/store.js";
 import { startTracing, withSpan, extractContext } from "./lib/tracing.js";
 
@@ -129,6 +129,6 @@ async function handleJob(job, msg, channel) {
 }
 
 // Re-subscribed on every reconnect; consumers do not survive a closed channel.
-const queue = await connectQueue({ setup: (ch) => consumeJobs(ch, CONCURRENCY, handleJob) });
+const queue = await connectQueue(jobConsumer(CONCURRENCY, handleJob));
 
 console.log(`Worker consuming (concurrency ${CONCURRENCY})`);
